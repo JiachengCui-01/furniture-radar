@@ -11,6 +11,7 @@ from pathlib import Path
 from . import crypto, log, pipeline, store
 from .config import PROJECT_ROOT, load_config, load_secrets, report_base_url
 from .report import shell
+from .vendor import parse_payload
 
 
 def _utf8_stdout() -> None:
@@ -192,7 +193,7 @@ def cmd_search_category(args, cfg, secrets) -> int:
         next((k for k in inner if k.lower() in ("q", "query", "name", "label")), "keyword")
     body = {"marketplace": cfg["marketplace"], key: args.keyword}
     text = client.call_tool("product_node", {"request": body} if nested else body)
-    data = json.loads(text)
+    data, _ = parse_payload(text)
     rows = data.get("data") if isinstance(data, dict) else data
     rows = rows.get("items", []) if isinstance(rows, dict) else (rows or [])
     if not rows:

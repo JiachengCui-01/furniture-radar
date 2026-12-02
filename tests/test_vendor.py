@@ -46,6 +46,32 @@ def test_return_fields_injected_and_dropped_on_empty_reply():
     assert reply.ok and len(reply.rows) == 3 and vendor.billable_calls == 2
 
 
+NOTICE = json.dumps({"notice": "ℹ️ 服务迁移提醒：卖家精灵 MCP v1 将于 2026-12-08 下线"}, ensure_ascii=False)
+
+
+def test_appended_notice_block_is_split_off_not_an_error():
+    # 实测 2026-12-01：数据后面换行再接一段 {"notice": ...}，整段 json.loads 报 Extra data
+    data = fixture_text("product_research")
+    transport = Recorder([data + "\n" + NOTICE, NOTICE + "\n" + data])
+    vendor = Vendor(transport, Budget(5), live=False)
+    a = vendor.call("product_research", request(marketplace="US", nodeIdPath="1", page=1))
+    b = vendor.call("product_research", request(marketplace="US", nodeIdPath="1", page=2))
+    assert a.ok and b.ok and len(a.rows) == len(b.rows) == 3
+    assert vendor.notices == [json.loads(NOTICE)["notice"]]  # 同一句只记一次
+
+
+def test_two_data_blocks_are_still_an_error():
+    data = fixture_text("product_research")
+    reply = Vendor(Recorder([data + "\n" + data]), Budget(5), live=False).call(
+        "product_research", request(marketplace="US", nodeIdPath="1"))
+    assert reply.status == "error" and "非 JSON" in reply.detail
+
+
+def test_notice_only_reply_is_empty_not_error():
+    reply = Vendor(Recorder([NOTICE]), Budget(5), live=False).call("review", {"asin": "X"}, prune=False)
+    assert reply.status == "empty"
+
+
 def test_vendor_error_envelope_is_rejected_not_raised():
     transport = Recorder([json.dumps({"code": "ERROR_PARAM", "message": "参数错误"})])
     reply = Vendor(transport, Budget(5), live=False).call("review", {"asin": "X"})

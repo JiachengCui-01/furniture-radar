@@ -33,6 +33,32 @@ def _rate_limited(message: str) -> bool:
     return any(hint in text for hint in _RATE_HINTS)
 
 
+def parse_payload(payload: str) -> tuple[Any, list[str]]:
+    """把一次调用的文字结果解析成 (数据, 附带的通知)。
+
+    实测 2026-12-01 起卖家精灵在数据后面另附一段 {"notice": "..."}（MCP v1 下线提醒），两段用换行连在一起，
+    整段 json.loads 会报 Extra data，整期 775 次调用全被当成“非 JSON 响应”。这里逐段解析：只由 notice
+    一个字段组成的段当通知，其余必须正好一段（就是数据）；多出别的东西仍然报 ValueError，不猜。
+    """
+    text = payload.strip()
+    if not text:
+        return {}, []
+    decoder = json.JSONDecoder()
+    values, notices, pos = [], [], 0
+    while pos < len(text):
+        value, end = decoder.raw_decode(text, pos)
+        if isinstance(value, dict) and set(value) == {"notice"}:
+            notices.append(str(value["notice"]))
+        else:
+            values.append(value)
+        pos = end
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    if len(values) > 1:
+        raise ValueError(f"一次返回里有 {len(values)} 段数据")
+    return (values[0] if values else {}), notices
+
+
 class BudgetExhausted(RuntimeError):
     """本期调用预算已用完。"""
 
@@ -127,6 +153,13 @@ class Vendor:
     transport_waits: tuple = (5.0, 20.0)  # 同一个调用连不上时，分别等几秒再试
     _transport_failures: int = 0
     _schemas: dict | None = None
+    notices: list = field(default_factory=list)  # 卖家精灵附带的通知（如 v1 下线提醒），同一句每期只记一次
+
+    def _note(self, notices: list[str]) -> None:
+        for notice in notices:
+            if notice not in self.notices:
+                self.notices.append(notice)
+                log.warn(f"卖家精灵附带通知：{notice}")
 
     def wants_request(self, tool: str, default: bool) -> bool:
         if self._schemas is None:
@@ -169,10 +202,11 @@ class Vendor:
                 message, envelope = payload.detail, None
             else:
                 try:
-                    envelope = json.loads(payload) if payload.strip() else {}
+                    envelope, notices = parse_payload(payload)
                 except ValueError:
                     self.calls.append({"tool": tool, "purpose": purpose, "status": "error", "billable": True})
                     return Reply(tool, prepared, "error", detail=f"非 JSON 响应: {payload[:200]}", billable=True)
+                self._note(notices)
                 message = str(envelope.get("message") or "") if isinstance(envelope, dict) \
                     and str(envelope.get("code", "OK")).upper() != "OK" else ""
             if message and _rate_limited(message) and attempt < self.rate_limit_retries:
